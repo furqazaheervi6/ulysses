@@ -3,17 +3,13 @@
 
 /**
  * @file
- * Two-axis PID: two parallel loops (x and y), or one coupled (x, y) loop
+ * Two decoupled PID loops, one for x and one for y
  *
- * Parallel: the x loop and the y loop are independent single-axis PIDs, each with its own gains
- * and limits. An error on x only drives the x output, and an error on y only drives the y output.
+ * Each axis is an independent single-axis PID with its own gains, limits and integrator. An error
+ * on x only drives the x output, and an error on y only drives the y output:
  *
  *   u_x = kp_x * e_x + ki_x * I_x + kd_x * de_x/dt
  *   u_y = kp_y * e_y + ki_y * I_y + kd_y * de_y/dt
- *
- * Coupled: one loop on the (x, y) error vector with 2x2 matrix gains, so an error on one axis can
- * also drive the other output (u = Kp e + Ki I + Kd de/dt). The parallel loops are exactly the
- * coupled loop with diagonal gains, and xy_pid_step() is implemented that way.
  *
  * As in pid.h, the caller supplies de/dt (error_rate) instead of the controller differentiating
  * the error, the gains are passed on every call and not stored, and only the integrators are
@@ -23,7 +19,7 @@
  *  - integral_limit clamps the integrator itself (error * seconds), as in pid.h.
  *  - output_limit clamps the output. Pass INFINITY for no limit. While an output is clamped and
  *    its error pushes further into the limit, that axis's integrator is held instead of winding
- *    up (conditional integration). The coupled loop decides this with its diagonal integral gain.
+ *    up (conditional integration).
  *
  * What x and y mean, and their frames and units, is the caller's choice. xy_pid_run() reads the
  * measurements and writes the commands through caller-supplied functions, so this module never
@@ -36,7 +32,7 @@
 #define XY_PID_SATURATED_X (1u << 0) ///< The x output was clamped to its output_limit
 #define XY_PID_SATURATED_Y (1u << 1) ///< The y output was clamped to its output_limit
 
-/** @brief Gains and limits of one axis of the parallel loops */
+/** @brief Gains and limits of one axis */
 typedef struct xy_pid_axis_gains {
     float kp; ///< Proportional gain
     float ki; ///< Integral gain
@@ -46,23 +42,13 @@ typedef struct xy_pid_axis_gains {
     float output_limit;   ///< Largest magnitude of the output; positive, INFINITY for none
 } xy_pid_axis_gains_t;
 
-/** @brief Gains of the two parallel loops */
+/** @brief Gains of the x and y loops */
 typedef struct xy_pid_gains {
     xy_pid_axis_gains_t x;
     xy_pid_axis_gains_t y;
 } xy_pid_gains_t;
 
-/** @brief Gains of the coupled (x, y) loop. Row i gives output i, column j reads error j. */
-typedef struct xy_pid_coupled_gains {
-    float kp[2][2];
-    float ki[2][2];
-    float kd[2][2];
-
-    float integral_limit[2]; ///< Per axis, as in xy_pid_axis_gains_t
-    float output_limit[2];   ///< Per axis, as in xy_pid_axis_gains_t
-} xy_pid_coupled_gains_t;
-
-/** @brief Integrator state, shared by both modes */
+/** @brief Integrator state of the x and y loops */
 typedef struct xy_pid_state {
     float integral[2]; ///< Accumulated error * seconds per axis
 } xy_pid_state_t;
@@ -89,15 +75,12 @@ typedef struct xy_pid_io {
 /**
  * @brief Clears both integrators
  *
- * Call it when switching between the parallel and coupled modes, so integral built up under one
- * gain set is not applied with another.
- *
  * @param[out] state Non-NULL state to clear
  */
 void xy_pid_reset(xy_pid_state_t *state);
 
 /**
- * @brief Runs one update of the two parallel loops
+ * @brief Runs one update of the x and y loops, each independent of the other
  *
  * @param state Non-NULL integrator state, updated
  * @param gains Non-NULL gains and limits for x and y
@@ -112,16 +95,7 @@ unsigned xy_pid_step(xy_pid_state_t *state, const xy_pid_gains_t *gains, const f
                      const float error_rate[2], float dt_s, float out[2]);
 
 /**
- * @brief Runs one update of the coupled (x, y) loop
- *
- * Parameters and return value as xy_pid_step(), with 2x2 gain matrices.
- */
-unsigned xy_pid_coupled_step(xy_pid_state_t *state, const xy_pid_coupled_gains_t *gains,
-                             const float error[2], const float error_rate[2], float dt_s,
-                             float out[2]);
-
-/**
- * @brief Runs one tick of the parallel loops against a black-box measurement and actuator
+ * @brief Runs one tick of the x and y loops against a black-box measurement and actuator
  *
  * Reads the measurement and its rate through io, computes error = setpoint - measurement and
  * error_rate = -rate (the setpoint is treated as constant), runs xy_pid_step() and writes the

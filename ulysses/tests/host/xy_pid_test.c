@@ -128,52 +128,49 @@ static void test_anti_windup_holds_integrator(void)
     CHECK(out[XY_PID_X] < 0.0f);
 }
 
-static void test_parallel_matches_diagonal_coupled(void)
+static void test_axes_are_decoupled(void)
 {
-    xy_pid_state_t a;
-    xy_pid_state_t b;
-    xy_pid_reset(&a);
-    xy_pid_reset(&b);
+    xy_pid_state_t s;
+    xy_pid_reset(&s);
     xy_pid_gains_t g = {
         .x = {.kp = 1.2f, .ki = 0.3f, .kd = 0.1f, .integral_limit = 0.2f, .output_limit = 0.3f},
         .y = {.kp = 0.8f, .ki = 0.5f, .kd = 0.2f, .integral_limit = 0.1f, .output_limit = 0.25f},
     };
-    xy_pid_coupled_gains_t c = {
-        .kp = {{1.2f, 0.0f}, {0.0f, 0.8f}},
-        .ki = {{0.3f, 0.0f}, {0.0f, 0.5f}},
-        .kd = {{0.1f, 0.0f}, {0.0f, 0.2f}},
-        .integral_limit = {0.2f, 0.1f},
-        .output_limit = {0.3f, 0.25f},
-    };
 
+    float out[2];
+    // An error only on y leaves the x output and integrator at zero
+    for (int k = 0; k < 50; k++) {
+        xy_pid_step(&s, &g, (const float[]){0.0f, 0.2f}, (const float[]){0.0f, 0.1f}, 0.01f, out);
+    }
+    CHECK(out[XY_PID_X] == 0.0f);
+    CHECK(s.integral[XY_PID_X] == 0.0f);
+    CHECK(out[XY_PID_Y] > 0.0f);
+
+    // Saturating x does not hold the y integrator
+    xy_pid_reset(&s);
+    unsigned sat =
+        xy_pid_step(&s, &g, (const float[]){5.0f, 0.1f}, (const float[]){0.0f, 0.0f}, 0.01f, out);
+    CHECK(sat == XY_PID_SATURATED_X);
+    CHECK_NEAR(s.integral[XY_PID_X], 0.0f, 1e-6f);
+    CHECK_NEAR(s.integral[XY_PID_Y], 0.001f, 1e-6f);
+
+    // Each axis matches a single-axis PID run on its own
+    xy_pid_reset(&s);
+    float ix = 0.0f;
     for (int k = 0; k < 200; k++) {
         float e[2] = {0.4f * sinf(0.05f * (float)k), 0.3f * cosf(0.07f * (float)k)};
         float r[2] = {0.02f * cosf(0.05f * (float)k), -0.021f * sinf(0.07f * (float)k)};
-        float oa[2];
-        float ob[2];
-        unsigned sa = xy_pid_step(&a, &g, e, r, 0.01f, oa);
-        unsigned sb = xy_pid_coupled_step(&b, &c, e, r, 0.01f, ob);
-        CHECK(sa == sb);
-        CHECK_NEAR(oa[XY_PID_X], ob[XY_PID_X], 1e-6f);
-        CHECK_NEAR(oa[XY_PID_Y], ob[XY_PID_Y], 1e-6f);
+        xy_pid_step(&s, &g, e, r, 0.01f, out);
+
+        float next = fminf(fmaxf(ix + e[0] * 0.01f, -0.2f), 0.2f);
+        float raw = 1.2f * e[0] + 0.3f * next + 0.1f * r[0];
+        if (fabsf(raw) > 0.3f && 0.3f * e[0] * raw > 0.0f) {
+            next = ix;
+            raw = 1.2f * e[0] + 0.3f * next + 0.1f * r[0];
+        }
+        ix = next;
+        CHECK_NEAR(out[XY_PID_X], fminf(fmaxf(raw, -0.3f), 0.3f), 1e-6f);
     }
-}
-
-static void test_coupled_cross_term(void)
-{
-    xy_pid_state_t s;
-    xy_pid_reset(&s);
-    xy_pid_coupled_gains_t c = {
-        .kp = {{1.0f, 0.5f}, {-0.25f, 1.0f}},
-        .integral_limit = {1.0f, 1.0f},
-        .output_limit = {INFINITY, INFINITY},
-    };
-
-    float out[2];
-    xy_pid_coupled_step(&s, &c, (const float[]){0.0f, 0.2f}, (const float[]){0.0f, 0.0f}, 0.01f,
-                        out);
-    CHECK_NEAR(out[XY_PID_X], 0.1f, 1e-6f); // only the y error, through kp[0][1]
-    CHECK_NEAR(out[XY_PID_Y], 0.2f, 1e-6f);
 }
 
 static void test_bad_arguments_assert(void)
@@ -286,8 +283,7 @@ int main(void)
     test_integral_and_integral_limit();
     test_output_clamp_and_flags();
     test_anti_windup_holds_integrator();
-    test_parallel_matches_diagonal_coupled();
-    test_coupled_cross_term();
+    test_axes_are_decoupled();
     test_bad_arguments_assert();
     test_run_through_black_box();
     test_closed_loop_settles_upright();

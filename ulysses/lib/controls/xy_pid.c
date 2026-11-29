@@ -1,3 +1,4 @@
+#include <stdbool.h>
 #include <stddef.h>
 
 #include "ulysses/lib/assert.h"
@@ -14,17 +15,29 @@ static float clamp_symmetric(float value, float limit)
     return value;
 }
 
-static void coupled_output(const xy_pid_coupled_gains_t *gains, const float error[2],
-                           const float integral[2], const float error_rate[2], float out[2])
+/**
+ * One single-axis PID update. Returns true if the output was clamped.
+ */
+static bool axis_step(float *integral, const xy_pid_axis_gains_t *gains, float error,
+                      float error_rate, float dt_s, float *out)
 {
-    for (int i = 0; i < 2; i++) {
-        float sum = 0.0f;
-        for (int j = 0; j < 2; j++) {
-            sum += gains->kp[i][j] * error[j] + gains->ki[i][j] * integral[j] +
-                   gains->kd[i][j] * error_rate[j];
-        }
-        out[i] = sum;
+    ULYSSES_ASSERT(gains->integral_limit >= 0.0f, "Integral limit must be non-negative");
+    ULYSSES_ASSERT(gains->output_limit > 0.0f, "Output limit must be positive");
+
+    float next_integral = clamp_symmetric(*integral + error * dt_s, gains->integral_limit);
+    float raw = gains->kp * error + gains->ki * next_integral + gains->kd * error_rate;
+
+    bool saturated = raw > gains->output_limit || raw < -gains->output_limit;
+    // Hold the integrator while the output is clamped and the error pushes further into the
+    // limit, so it does not wind up.
+    if (saturated && gains->ki * error * raw > 0.0f) {
+        next_integral = *integral;
+        raw = gains->kp * error + gains->ki * next_integral + gains->kd * error_rate;
     }
+
+    *integral = next_integral;
+    *out = clamp_symmetric(raw, gains->output_limit);
+    return saturated;
 }
 
 void xy_pid_reset(xy_pid_state_t *state)
@@ -35,66 +48,26 @@ void xy_pid_reset(xy_pid_state_t *state)
     state->integral[XY_PID_Y] = 0.0f;
 }
 
-unsigned xy_pid_coupled_step(xy_pid_state_t *state, const xy_pid_coupled_gains_t *gains,
-                             const float error[2], const float error_rate[2], float dt_s,
-                             float out[2])
+unsigned xy_pid_step(xy_pid_state_t *state, const xy_pid_gains_t *gains, const float error[2],
+                     const float error_rate[2], float dt_s, float out[2])
 {
     ULYSSES_ASSERT(state != NULL, "PID state must be non NULL");
     ULYSSES_ASSERT(gains != NULL, "PID gains must be non NULL");
     ULYSSES_ASSERT(error != NULL && error_rate != NULL, "PID inputs must be non NULL");
     ULYSSES_ASSERT(out != NULL, "PID output must be non NULL");
     ULYSSES_ASSERT(dt_s > 0.0f, "Time step must be positive");
-    for (int i = 0; i < 2; i++) {
-        ULYSSES_ASSERT(gains->integral_limit[i] >= 0.0f, "Integral limit must be non-negative");
-        ULYSSES_ASSERT(gains->output_limit[i] > 0.0f, "Output limit must be positive");
-    }
-
-    // Integrate, then undo it on any axis whose output saturates in the direction its error
-    // pushes, so the integrator does not wind up against the limit.
-    float integral[2];
-    for (int i = 0; i < 2; i++) {
-        integral[i] =
-            clamp_symmetric(state->integral[i] + error[i] * dt_s, gains->integral_limit[i]);
-    }
-
-    float raw[2];
-    coupled_output(gains, error, integral, error_rate, raw);
 
     unsigned saturated = 0u;
-    for (int i = 0; i < 2; i++) {
-        if (raw[i] > gains->output_limit[i] || raw[i] < -gains->output_limit[i]) {
-            saturated |= 1u << i;
-            if (gains->ki[i][i] * error[i] * raw[i] > 0.0f) {
-                integral[i] = state->integral[i];
-            }
-        }
+    if (axis_step(&state->integral[XY_PID_X], &gains->x, error[XY_PID_X], error_rate[XY_PID_X],
+                  dt_s, &out[XY_PID_X])) {
+        saturated |= XY_PID_SATURATED_X;
     }
-
-    state->integral[XY_PID_X] = integral[XY_PID_X];
-    state->integral[XY_PID_Y] = integral[XY_PID_Y];
-
-    coupled_output(gains, error, integral, error_rate, out);
-    for (int i = 0; i < 2; i++) {
-        out[i] = clamp_symmetric(out[i], gains->output_limit[i]);
+    if (axis_step(&state->integral[XY_PID_Y], &gains->y, error[XY_PID_Y], error_rate[XY_PID_Y],
+                  dt_s, &out[XY_PID_Y])) {
+        saturated |= XY_PID_SATURATED_Y;
     }
 
     return saturated;
-}
-
-unsigned xy_pid_step(xy_pid_state_t *state, const xy_pid_gains_t *gains, const float error[2],
-                     const float error_rate[2], float dt_s, float out[2])
-{
-    ULYSSES_ASSERT(gains != NULL, "PID gains must be non NULL");
-
-    const xy_pid_coupled_gains_t diagonal = {
-        .kp = {{gains->x.kp, 0.0f}, {0.0f, gains->y.kp}},
-        .ki = {{gains->x.ki, 0.0f}, {0.0f, gains->y.ki}},
-        .kd = {{gains->x.kd, 0.0f}, {0.0f, gains->y.kd}},
-        .integral_limit = {gains->x.integral_limit, gains->y.integral_limit},
-        .output_limit = {gains->x.output_limit, gains->y.output_limit},
-    };
-
-    return xy_pid_coupled_step(state, &diagonal, error, error_rate, dt_s, out);
 }
 
 unsigned xy_pid_run(xy_pid_state_t *state, const xy_pid_gains_t *gains, const xy_pid_io_t *io,
