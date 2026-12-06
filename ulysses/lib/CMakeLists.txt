@@ -15,6 +15,7 @@ target_sources(ulysses_lib
         controls/pid.c
         controls/thrust.c
         controls/torque.c
+        controls/tvc.c
         controls/xy_pid.c
         math/quaternion.c
 )
