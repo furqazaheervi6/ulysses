@@ -267,11 +267,11 @@ static void test_param_asserts(void)
     ca_params_t p = params;
     control_algorithm_step(&state, &p, id, id, w, 0.0f, 0.0f, DT_S, &out);
 
-#define CHECK_PARAM_REJECTED(field, value)                                                      \
-    do {                                                                                        \
-        p = params;                                                                             \
-        p.field = (value);                                                                      \
-        CHECK_ASSERTS(control_algorithm_step(&state, &p, id, id, w, 0.0f, 0.0f, DT_S, &out));   \
+#define CHECK_PARAM_REJECTED(field, value)                                                    \
+    do {                                                                                      \
+        p = params;                                                                           \
+        p.field = (value);                                                                    \
+        CHECK_ASSERTS(control_algorithm_step(&state, &p, id, id, w, 0.0f, 0.0f, DT_S, &out)); \
     } while (0)
 
     CHECK_PARAM_REJECTED(lever_arm_m, NAN);
