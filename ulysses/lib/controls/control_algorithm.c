@@ -26,8 +26,8 @@ static bool is_finite_quat(quaternion_t q)
 
 static bool is_finite_params(const ca_params_t *p)
 {
-    bool ok = is_finite3(p->torque_kp) && is_finite3(p->torque_kd) && is_finite3(p->inertia[0]) &&
-              is_finite3(p->inertia[1]) && is_finite3(p->inertia[2]);
+    bool ok = is_finite3(p->torque_kp) && is_finite3(p->torque_ki) && is_finite3(p->torque_kd) &&
+              is_finite3(p->inertia[0]) && is_finite3(p->inertia[1]) && is_finite3(p->inertia[2]);
     return ok && isfinite(p->lever_arm_m) && isfinite(p->mass_kg) && isfinite(p->thrust_kp) &&
            isfinite(p->thrust_ki) && isfinite(p->thrust_kd);
 }
@@ -51,9 +51,9 @@ static void axis_error(quaternion_t q, quaternion_t q_des, float phi_out[3])
     }
 }
 
-/// torque_ctrl: tau_cmd = -Kp .* phi - Kd .* omega + omega x (I * omega)
-static void torque_ctrl(quaternion_t q, quaternion_t q_des, const float w[3],
-                        const ca_params_t *params, float tau_cmd_out[3])
+/// torque_ctrl: tau_cmd = -Kp .* phi - Ki .* integral(phi) - Kd .* omega + omega x (I * omega)
+static void torque_ctrl(ca_state_t *state, quaternion_t q, quaternion_t q_des, const float w[3],
+                        const ca_params_t *params, float dt_s, float tau_cmd_out[3])
 {
     float phi[3];
     axis_error(q, q_des, phi);
@@ -69,10 +69,18 @@ static void torque_ctrl(quaternion_t q, quaternion_t q_des, const float w[3],
         w[0] * iw[1] - w[1] * iw[0],
     };
 
-    // PENDING: the integral term of the torque loop. The loop is PD only, as in the MATLAB. When it
-    // is added, the integral of phi goes into tau_pd below, with an anti-windup clamp.
     for (int i = 0; i < 3; i++) {
-        float tau_pd = -params->torque_kp[i] * phi[i] - params->torque_kd[i] * w[i];
+        // The integral term is not in the MATLAB and is off while torque_ki is 0. The integrator
+        // is then kept at 0, so switching the term on later does not start from stale windup.
+        if (params->torque_ki[i] == 0.0f) {
+            state->phi_integral[i] = 0.0f;
+        } else {
+            state->phi_integral[i] = clampf(state->phi_integral[i] + phi[i] * dt_s,
+                                            -CA_TORQUE_INTEGRAL_MAX, CA_TORQUE_INTEGRAL_MAX);
+        }
+
+        float tau_pd = -params->torque_kp[i] * phi[i] -
+                       params->torque_ki[i] * state->phi_integral[i] - params->torque_kd[i] * w[i];
         tau_cmd_out[i] = tau_pd + gyro[i];
     }
 }
@@ -136,6 +144,9 @@ void control_algorithm_init(ca_state_t *state)
     state->t_prev[0] = 0.0f;
     state->t_prev[1] = 0.0f;
     state->t_prev[2] = 1.0f;
+    for (int i = 0; i < 3; i++) {
+        state->phi_integral[i] = 0.0f;
+    }
     state->z_integral = 0.0f;
     state->z_prev_err = 0.0f;
 }
@@ -159,7 +170,7 @@ void control_algorithm_step(ca_state_t *state, const ca_params_t *params, quater
     ULYSSES_ASSERT(dt_s > 0.0f && isfinite(dt_s), "Time step must be positive and finite");
 
     float tau_cmd[3];
-    torque_ctrl(q, q_des, omega, params, tau_cmd);
+    torque_ctrl(state, q, q_des, omega, params, dt_s, tau_cmd);
 
     float tau_gim[3];
     float tau_thr_mag;

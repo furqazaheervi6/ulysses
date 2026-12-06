@@ -219,8 +219,13 @@ static void test_golden(void)
 
 static void test_init(void)
 {
-    ca_state_t state = {.t_prev = {1.0f, 1.0f, 1.0f}, .z_integral = 5.0f, .z_prev_err = 5.0f};
+    ca_state_t state = {.t_prev = {1.0f, 1.0f, 1.0f},
+                        .phi_integral = {1.0f, 2.0f, 3.0f},
+                        .z_integral = 5.0f,
+                        .z_prev_err = 5.0f};
     control_algorithm_init(&state);
+    CHECK(state.phi_integral[0] == 0.0f && state.phi_integral[1] == 0.0f &&
+          state.phi_integral[2] == 0.0f);
     CHECK(state.t_prev[0] == 0.0f && state.t_prev[1] == 0.0f && state.t_prev[2] == 1.0f);
     CHECK(state.z_integral == 0.0f && state.z_prev_err == 0.0f);
 }
@@ -283,6 +288,7 @@ static void test_param_asserts(void)
     CHECK_PARAM_REJECTED(thrust_kd, NAN);
     for (int i = 0; i < 3; i++) {
         CHECK_PARAM_REJECTED(torque_kp[i], NAN);
+        CHECK_PARAM_REJECTED(torque_ki[i], NAN);
         CHECK_PARAM_REJECTED(torque_kd[i], INFINITY);
         for (int j = 0; j < 3; j++) {
             CHECK_PARAM_REJECTED(inertia[i][j], NAN);
@@ -344,6 +350,52 @@ static void test_thrust_axis_and_tilt_signs(void)
     CHECK(fabsf(out.servo_x_deg) > 0.1f && fabsf(out.servo_y_deg) > 0.1f);
 }
 
+// The integral term of the torque loop: off by default, and when on it accumulates, clamps, and
+// subtracts from the torque like the proportional term
+static void test_torque_integral(void)
+{
+    ca_state_t state;
+    ca_output_t out;
+    float w[3] = {0.0f, 0.0f, 0.0f};
+    quaternion_t id = {.q = {1.0f, 0.0f, 0.0f, 0.0f}};
+    quaternion_t des = {.q = {cosf(0.1f), 0.0f, 0.0f, sinf(0.1f)}}; // 0.2 rad about z
+    float phi_z = 2.0f * sinf(0.1f);
+
+    // Off by default: the test params have no torque_ki, and the integrator stays at 0
+    CHECK(params.torque_ki[0] == 0.0f && params.torque_ki[1] == 0.0f &&
+          params.torque_ki[2] == 0.0f);
+    control_algorithm_init(&state);
+    for (int i = 0; i < 20; i++) {
+        control_algorithm_step(&state, &params, id, des, w, 0.0f, 0.0f, DT_S, &out);
+    }
+    CHECK(state.phi_integral[0] == 0.0f && state.phi_integral[1] == 0.0f &&
+          state.phi_integral[2] == 0.0f);
+
+    // On for z only: the first step accumulates phi * dt, and the torque drops by ki * integral.
+    // The first thrust direction is [0, 0, 1], so tau_thr_mag is the z torque itself.
+    ca_params_t on = params;
+    on.torque_ki[2] = 0.5f;
+    ca_state_t state_off;
+    ca_output_t out_off;
+    control_algorithm_init(&state);
+    control_algorithm_init(&state_off);
+    control_algorithm_step(&state, &on, id, des, w, 0.0f, 0.0f, DT_S, &out);
+    control_algorithm_step(&state_off, &params, id, des, w, 0.0f, 0.0f, DT_S, &out_off);
+    CHECK_NEAR(state.phi_integral[2], phi_z * DT_S, 1e-7f);
+    CHECK(state.phi_integral[0] == 0.0f && state.phi_integral[1] == 0.0f);
+    CHECK_NEAR(out.tau_thr_mag - out_off.tau_thr_mag, -0.5f * phi_z * DT_S, 1e-6f);
+
+    // The integrator is clamped
+    for (int i = 0; i < 2000; i++) {
+        control_algorithm_step(&state, &on, id, des, w, 0.0f, 0.0f, DT_S, &out);
+    }
+    CHECK_NEAR(state.phi_integral[2], CA_TORQUE_INTEGRAL_MAX, 1e-6f);
+
+    // Switching the gain off clears the integrator, so switching it on again starts from 0
+    control_algorithm_step(&state, &params, id, des, w, 0.0f, 0.0f, DT_S, &out);
+    CHECK(state.phi_integral[2] == 0.0f);
+}
+
 int main(void)
 {
     test_golden();
@@ -352,6 +404,7 @@ int main(void)
     test_param_asserts();
     test_thrust_direction_is_unit();
     test_thrust_axis_and_tilt_signs();
+    test_torque_integral();
     if (failures != 0) {
         fprintf(stderr, "%d of %d checks failed\n", failures, checks);
         return 1;
