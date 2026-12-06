@@ -9,7 +9,8 @@
  *
  * A C port of control_algorithm.m (version 2, posted by Hannah in the "Control Algorithm Library"
  * thread on #tvr-projects, 22 Nov 2026, after Kenneth Lew's review). The MATLAB file is the
- * reference. Where this file and the MATLAB disagree, the MATLAB wins, so fix the C.
+ * reference. Where this file and the MATLAB disagree, the MATLAB wins, so fix the C, except for the
+ * thrust axis, which is +z here on purpose (see below).
  *
  * Stages, in the order the MATLAB runs them:
  *  1. torque_ctrl: phi is twice the vector part of q_err = conj(q) * q_des (flipped so the scalar
@@ -20,25 +21,30 @@
  *  3. thrust_ctrl: a PID on the z position gives a vertical acceleration, T_z = m * (g + a_z), and
  *     thrust = clamp(T_z / max(1 - 2 * (qx^2 + qy^2), 0.1), 1, 20) newtons.
  *  4. gimbal_ctrl: theta = clamp(-tau_gim.xy / (L * thrust), +-15 degrees), output in degrees, and
- *     t_prev = [-sin(ty), sin(tx) * cos(ty), -cos(tx) * cos(ty)] for the next step.
+ *     t_prev = [-sin(ty), sin(tx) * cos(ty), cos(tx) * cos(ty)] for the next step.
  *
- * Differences from the rest of lib/controls that the controls team should settle:
- *  - The thrust axis here is -z (t_prev starts at [0, 0, -1]). gimbal.h and flight_controller.h
- *    use +z. The two are not interchangeable, so this module does not call gimbal.h.
- *  - The gimbal signs are the MATLAB's: a positive theta_x tilts the thrust toward +y and a
- *    positive theta_y toward -x. gimbal.h has theta_x toward -y and theta_y toward +x.
+ * Conventions of this module, and what is still open:
+ *  - The thrust axis is +z (t_prev starts at [0, 0, 1]), as in gimbal.h and flight_controller.h.
+ *    The MATLAB has -z. Only the sign of the z component of the thrust direction is changed.
+ *  - The gimbal tilt signs are the MATLAB's: a positive theta_x tilts the thrust toward +y and a
+ *    positive theta_y toward -x. gimbal.h has theta_x toward -y and theta_y toward +x, so this
+ *    module does not call gimbal.h.
  *  - The gyroscopic term is omega x (I * omega). torque.c uses (I * omega) x omega, the other sign.
  *  - The attitude error is conj(q) * q_des, a body-frame error (Kenneth's fix). torque.c still
  *    uses q_des * conj(q), a world-frame error.
- *  - The torque loop is PD with per-axis gains. There is no integral term, and the derivative acts
- *    on omega directly.
+ *  - The torque loop is PD with per-axis gains, and the derivative acts on omega directly.
+ *    PENDING: an integral term. There is none yet, as in the MATLAB.
  *  - The z loop is a PID on the error with no integrator clamp. Its first step takes the
  *    derivative from a previous error of zero, which gives a one-step kick.
- *  - The servo output is in degrees, and the servo sign flip from the Simscape model is not here
- *    (the MATLAB v2 removed it). Mind the physical servo direction when wiring the servos.
- *  - No motor commands yet, because the characterization data does not exist.
+ *  - The servo output is in degrees. PENDING: the servo sign flip of the Simscape model, which the
+ *    MATLAB v2 removed. It has to be taken from the Simscape model before the servos are wired.
+ *  - PENDING: motor commands, because the characterization data does not exist yet.
+ *  - OPEN: with the thrust along +z, theta = -tau_gim / (L * thrust) gives the torque asked for
+ *    only if the gimbal pivot is above the centre of mass along +z. With the pivot below it, as in
+ *    a rocket with the engine at the bottom, the torque comes out reversed. The MATLAB, with the
+ *    thrust along -z, is right for a pivot at +z. Settle this together with the servo sign flip.
  *
- * Not wired into flight_controller_step() yet. The needed values (per-axis gains, the z-loop
+ * Wiring into flight_controller_step() is TBD. The needed values (per-axis gains, the z-loop
  * gains, the lever arm L) are not in fc_config_t.
  */
 
@@ -97,7 +103,7 @@ typedef struct ca_output {
 } ca_output_t;
 
 /**
- * @brief Resets the state: t_prev = [0, 0, -1] and the z loop cleared
+ * @brief Resets the state: t_prev = [0, 0, 1] and the z loop cleared
  *
  * @param[out] state Non-NULL state to reset
  */

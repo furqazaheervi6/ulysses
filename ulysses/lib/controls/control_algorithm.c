@@ -69,6 +69,8 @@ static void torque_ctrl(quaternion_t q, quaternion_t q_des, const float w[3],
         w[0] * iw[1] - w[1] * iw[0],
     };
 
+    // PENDING: the integral term of the torque loop. The loop is PD only, as in the MATLAB. When it
+    // is added, the integral of phi goes into tau_pd below, with an anti-windup clamp.
     for (int i = 0; i < 3; i++) {
         float tau_pd = -params->torque_kp[i] * phi[i] - params->torque_kd[i] * w[i];
         tau_cmd_out[i] = tau_pd + gyro[i];
@@ -99,10 +101,11 @@ static void gimbal_ctrl(const float tau_gim[3], float lever_arm, float thrust, f
     *servo_x_deg = tx * rad_to_deg;
     *servo_y_deg = ty * rad_to_deg;
 
-    // get_thrust_dir
+    // get_thrust_dir. The thrust axis is +z (the MATLAB has -z). The tilt signs are the MATLAB's:
+    // a positive tx tilts the thrust toward +y and a positive ty toward -x.
     t_dir_out[0] = -sinf(ty);
     t_dir_out[1] = sinf(tx) * cosf(ty);
-    t_dir_out[2] = -cosf(tx) * cosf(ty);
+    t_dir_out[2] = cosf(tx) * cosf(ty);
 }
 
 /// thrust_ctrl, with gimbal_thrust_from_vertical folded in
@@ -132,7 +135,7 @@ void control_algorithm_init(ca_state_t *state)
     ULYSSES_ASSERT(state != NULL, "Control algorithm state must be non NULL");
     state->t_prev[0] = 0.0f;
     state->t_prev[1] = 0.0f;
-    state->t_prev[2] = -1.0f;
+    state->t_prev[2] = 1.0f;
     state->z_integral = 0.0f;
     state->z_prev_err = 0.0f;
 }
