@@ -106,8 +106,10 @@ void control_algorithm_init(ca_state_t *state);
 /**
  * @brief Runs one step of the algorithm
  *
- * All inputs must be finite and q and q_des must be non-zero, otherwise the assert handler is
- * called. dt_s replaces the MATLAB's fixed sample time Ts.
+ * All inputs must be finite, q and q_des must be non-zero, the fields of params must be finite and
+ * mass_kg must be positive, otherwise the assert handler is called. The fields of params are
+ * checked because a NaN would not fail on its own: the clamps drop it and return a limit, for
+ * example a servo pinned at -15 degrees. dt_s replaces the MATLAB's fixed sample time Ts.
  *
  * @param state Non-NULL state, updated
  * @param params Non-NULL values for this step

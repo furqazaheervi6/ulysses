@@ -246,6 +246,59 @@ static void test_asserts(void)
     CHECK_ASSERTS(control_algorithm_step(&state, &params, id, id, w, NAN, 0.0f, DT_S, &out));
     CHECK_ASSERTS(control_algorithm_step(&state, &params, id, id, w, 0.0f, 0.0f, 0.0f, &out));
     CHECK_ASSERTS(control_algorithm_step(&state, &params, id, id, w, 0.0f, 0.0f, NAN, &out));
+
+    // A zero quaternion is rejected, and so is one too small to have a norm
+    quaternion_t zero = {.q = {0.0f, 0.0f, 0.0f, 0.0f}};
+    quaternion_t tiny = {.q = {1e-30f, 0.0f, 0.0f, 0.0f}};
+    CHECK_ASSERTS(control_algorithm_step(&state, &params, zero, id, w, 0.0f, 0.0f, DT_S, &out));
+    CHECK_ASSERTS(control_algorithm_step(&state, &params, id, zero, w, 0.0f, 0.0f, DT_S, &out));
+    CHECK_ASSERTS(control_algorithm_step(&state, &params, tiny, id, w, 0.0f, 0.0f, DT_S, &out));
+}
+
+// A NaN or infinity in any parameter must be rejected, not turned into a saturated output
+static void test_param_asserts(void)
+{
+    ca_state_t state;
+    ca_output_t out;
+    float w[3] = {0.0f, 0.0f, 0.0f};
+    quaternion_t id = {.q = {1.0f, 0.0f, 0.0f, 0.0f}};
+    control_algorithm_init(&state);
+
+    ca_params_t p = params;
+    control_algorithm_step(&state, &p, id, id, w, 0.0f, 0.0f, DT_S, &out);
+
+#define CHECK_PARAM_REJECTED(field, value)                                                      \
+    do {                                                                                        \
+        p = params;                                                                             \
+        p.field = (value);                                                                      \
+        CHECK_ASSERTS(control_algorithm_step(&state, &p, id, id, w, 0.0f, 0.0f, DT_S, &out));   \
+    } while (0)
+
+    CHECK_PARAM_REJECTED(lever_arm_m, NAN);
+    CHECK_PARAM_REJECTED(lever_arm_m, INFINITY);
+    CHECK_PARAM_REJECTED(mass_kg, NAN);
+    CHECK_PARAM_REJECTED(mass_kg, INFINITY);
+    CHECK_PARAM_REJECTED(thrust_kp, NAN);
+    CHECK_PARAM_REJECTED(thrust_ki, INFINITY);
+    CHECK_PARAM_REJECTED(thrust_kd, NAN);
+    for (int i = 0; i < 3; i++) {
+        CHECK_PARAM_REJECTED(torque_kp[i], NAN);
+        CHECK_PARAM_REJECTED(torque_kd[i], INFINITY);
+        for (int j = 0; j < 3; j++) {
+            CHECK_PARAM_REJECTED(inertia[i][j], NAN);
+        }
+    }
+#undef CHECK_PARAM_REJECTED
+
+    // Mass must be positive: zero and negative are rejected, a small positive mass is not
+    p = params;
+    p.mass_kg = 0.0f;
+    CHECK_ASSERTS(control_algorithm_step(&state, &p, id, id, w, 0.0f, 0.0f, DT_S, &out));
+    p.mass_kg = -1.0f;
+    CHECK_ASSERTS(control_algorithm_step(&state, &p, id, id, w, 0.0f, 0.0f, DT_S, &out));
+    p.mass_kg = 0.01f;
+    control_algorithm_step(&state, &p, id, id, w, 0.0f, 0.0f, DT_S, &out);
+    CHECK(isfinite(out.thrust));
 }
 
 // The thrust direction kept for the next step must be a unit vector
@@ -273,6 +326,7 @@ int main(void)
     test_golden();
     test_init();
     test_asserts();
+    test_param_asserts();
     test_thrust_direction_is_unit();
     if (failures != 0) {
         fprintf(stderr, "%d of %d checks failed\n", failures, checks);

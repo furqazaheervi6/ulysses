@@ -1,3 +1,4 @@
+#include <float.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -21,6 +22,14 @@ static bool is_finite3(const float v[3])
 static bool is_finite_quat(quaternion_t q)
 {
     return isfinite(q.q[0]) && isfinite(q.q[1]) && isfinite(q.q[2]) && isfinite(q.q[3]);
+}
+
+static bool is_finite_params(const ca_params_t *p)
+{
+    bool ok = is_finite3(p->torque_kp) && is_finite3(p->torque_kd) && is_finite3(p->inertia[0]) &&
+              is_finite3(p->inertia[1]) && is_finite3(p->inertia[2]);
+    return ok && isfinite(p->lever_arm_m) && isfinite(p->mass_kg) && isfinite(p->thrust_kp) &&
+           isfinite(p->thrust_ki) && isfinite(p->thrust_kd);
 }
 
 /// MATLAB safe_denom: x itself, unless |x| < eps, then eps with the sign of x (+eps for zero)
@@ -135,6 +144,12 @@ void control_algorithm_step(ca_state_t *state, const ca_params_t *params, quater
     ULYSSES_ASSERT(state != NULL && params != NULL && omega != NULL && out != NULL,
                    "Control algorithm arguments must be non NULL");
     ULYSSES_ASSERT(is_finite_quat(q) && is_finite_quat(q_des), "Quaternions must be finite");
+    // Written so NaN also fails
+    ULYSSES_ASSERT(quaternion_norm(q) > FLT_MIN && quaternion_norm(q_des) > FLT_MIN,
+                   "Quaternions must be non-zero");
+    // A NaN here would not fail later: fminf and fmaxf drop it, and the clamps return a limit
+    ULYSSES_ASSERT(is_finite_params(params), "Parameters must be finite");
+    ULYSSES_ASSERT(params->mass_kg > 0.0f, "Mass must be positive");
     ULYSSES_ASSERT(is_finite3(omega) && isfinite(z_pos) && isfinite(z_pos_des),
                    "Angular velocity and z position must be finite");
     // Written so NaN also fails
